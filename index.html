@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Daily Food Routine — Canvas App</title>
+<style>
+  :root{--bg:#0f1724;--panel:#0b1220;--accent:#ffd166;--muted:#94a3b8}
+  html,body{height:100%;margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,Arial;color:#e6eef6;background:linear-gradient(180deg,#07101a,#061526)}
+  .wrap{max-width:1000px;margin:28px auto;padding:20px;display:grid;grid-template-columns:1fr 300px;gap:18px}
+  .card{background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));border-radius:12px;padding:14px;box-shadow:0 6px 20px rgba(2,6,23,0.6)}
+  canvas{display:block;width:100%;height:640px;border-radius:10px;background:linear-gradient(180deg,#041022,#061831)}
+  h1{font-size:18px;margin:0 0 8px}
+  label{font-size:13px;color:var(--muted);display:block;margin-bottom:6px}
+  .controls{display:flex;flex-direction:column;gap:10px}
+  input,select,button{padding:8px;border-radius:8px;border:1px solid rgba(255,255,255,0.04);background:transparent;color:inherit}
+  button{cursor:pointer;background:var(--accent);color:#082020;font-weight:600;border:none}
+  .small{font-size:13px;color:var(--muted)}
+  .meal-list{max-height:220px;overflow:auto;padding:6px;border-radius:8px;background:rgba(255,255,255,0.02)}
+  .meal-item{display:flex;justify-content:space-between;padding:8px;border-radius:6px;margin-bottom:6px;background:rgba(255,255,255,0.01)}
+  footer{grid-column:1/-1;text-align:center;color:var(--muted);font-size:12px;margin-top:6px}
+  @media(max-width:920px){.wrap{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>Daily Food Routine (Canvas)</h1>
+      <div class="small">Visual timeline of meals — click a meal to mark eaten, drag to reorder, or add new meals. Data saved locally.</div>
+      <div style="margin-top:12px">
+        <canvas id="stage" width="860" height="640"></canvas>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="controls">
+        <div>
+          <label for="mealTime">Meal time</label>
+          <input id="mealTime" type="time" value="07:30" />
+        </div>
+        <div>
+          <label for="mealName">Meal name</label>
+          <input id="mealName" type="text" placeholder="e.g. Breakfast" />
+        </div>
+        <div>
+          <label for="mealType">Type</label>
+          <select id="mealType">
+            <option value="breakfast">Breakfast</option>
+            <option value="snack">Snack</option>
+            <option value="lunch">Lunch</option>
+            <option value="tea">Tea</option>
+            <option value="dinner">Dinner</option>
+          </select>
+        </div>
+        <div class="row" style="display:flex;gap:8px">
+          <button id="addMeal">Add / Update Meal</button>
+          <button id="reset" class="ghost">Reset</button>
+        </div>
+
+        <div style="margin-top:6px">
+          <label>Meals (tap to edit)</label>
+          <div id="mealList" class="meal-list"></div>
+        </div>
+
+        <div class="small">Tips: drag a meal on the canvas to reorder its time. Long-press (or double-click) to remove.</div>
+      </div>
+    </div>
+
+    <footer class="card">Made with HTML5 Canvas • Local storage keeps your schedule</footer>
+  </div>
+
+<script>
+// --------- App state & utils ----------
+const canvas = document.getElementById('stage');
+const ctx = canvas.getContext('2d');
+const mealTimeInput = document.getElementById('mealTime');
+const mealNameInput = document.getElementById('mealName');
+const mealTypeSelect = document.getElementById('mealType');
+const addBtn = document.getElementById('addMeal');
+const resetBtn = document.getElementById('reset');
+const mealListEl = document.getElementById('mealList');
+
+let meals = []; // {id,time('HH:MM'),name,type,done:boolean}
+let dragging = null; // {id,offsetX,offsetY}
+let hoverId = null;
+let selectedId = null;
+let lastTap = 0;
+
+function uid(){ return 'm_'+Math.random().toString(36).slice(2,9) }
+
+function timeToMinutes(t){ const [hh,mm] = t.split(':').map(Number); return hh*60+mm }
+function minutesToTime(m){ const hh = String(Math.floor(m/60)).padStart(2,'0'); const mm = String(m%60).padStart(2,'0'); return hh+':'+mm }
+
+// localStorage
+function load(){ try{ const raw = localStorage.getItem('daily_meals'); if(raw) meals = JSON.parse(raw); else defaultMeals(); }catch(e){ defaultMeals(); } sortAndSave(); }
+function save(){ localStorage.setItem('daily_meals', JSON.stringify(meals)); renderMealList(); }
+function defaultMeals(){ meals = [
+  {id:uid(), time:'07:30', name:'Breakfast', type:'breakfast', done:false},
+  {id:uid(), time:'10:30', name:'Mid-morning Snack', type:'snack', done:false},
+  {id:uid(), time:'13:00', name:'Lunch', type:'lunch', done:false},
+  {id:uid(), time:'16:00', name:'Evening Tea', type:'tea', done:false},
+  {id:uid(), time:'20:00', name:'Dinner', type:'dinner', done:false}
+]; }
+
+function sortAndSave(){ meals.sort((a,b)=>timeToMinutes(a.time)-timeToMinutes(b.time)); save(); }
+
+// --------- Canvas drawing ----------
+const w = canvas.width, h = canvas.height;
+const padding = 60;
+const timelineTop = 80;
+const timelineBottom = h - 80;
+const timelineX = padding; const timelineW = w - padding*2;
+
+function draw(){ ctx.clearRect(0,0,w,h);
+  // background
+  const g = ctx.createLinearGradient(0,0,0,h); g.addColorStop(0,'#031426'); g.addColorStop(1,'#041922'); ctx.fillStyle=g; ctx.fillRect(0,0,w,h);
+
+  // title
+  ctx.fillStyle = '#dbeafe'; ctx.font='20px system-ui'; ctx.fillText('Daily Food Routine', padding, 36);
+
+  // timeline line
+  ctx.strokeStyle = 'rgba(255,255,255,0.06)'; ctx.lineWidth = 3; roundLine(ctx, timelineX, timelineTop, timelineX+timelineW, timelineTop, 4); ctx.stroke();
+
+  // time ticks
+  const dayStart=0, dayEnd=24*60;
+  for(let m=6*60; m<=22*60; m+=60){ const t = (m-dayStart)/(dayEnd-dayStart); const x = timelineX + t*timelineW; ctx.beginPath(); ctx.moveTo(x,timelineTop-8); ctx.lineTo(x,timelineTop+8); ctx.strokeStyle='rgba(255,255,255,0.04)'; ctx.lineWidth=1; ctx.stroke(); ctx.fillStyle='#a8bbd3'; ctx.font='12px system-ui'; ctx.fillText(minutesToTime(m), x-18, timelineTop-14); }
+
+  // draw meal nodes
+  meals.forEach((meal, idx)=>{
+    const tMin = timeToMinutes(meal.time);
+    const rel = (tMin)/(24*60);
+    const x = timelineX + rel*timelineW;
+    const y = timelineTop;
+    const radius = 26;
+
+    // shadow
+    ctx.beginPath(); ctx.fillStyle='rgba(0,0,0,0.35)'; ctx.ellipse(x+4,y+8,radius+8,radius/2,0,0,Math.PI*2); ctx.fill();
+
+    // node
+    ctx.beginPath(); ctx.fillStyle = meal.done ? 'rgba(40,180,99,0.95)' : '#ffd166'; ctx.arc(x,y,radius,0,Math.PI*2); ctx.fill();
+
+    // inner icon letter
+    ctx.fillStyle = meal.done ? '#e9fff5' : '#082020'; ctx.font='bold 12px system-ui'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText(iconLetter(meal.type), x, y-2);
+
+    // label
+    ctx.fillStyle = '#cfe6ff'; ctx.font='13px system-ui'; ctx.textAlign='center'; ctx.fillText(meal.name, x, y+44);
+    ctx.fillStyle = '#9fb2c8'; ctx.font='12px system-ui'; ctx.fillText(meal.time, x, y+60);
+
+    // highlight on hover
+    if(hoverId === meal.id){ ctx.strokeStyle='rgba(255,255,255,0.12)'; ctx.lineWidth=3; ctx.beginPath(); ctx.arc(x,y,radius+6,0,Math.PI*2); ctx.stroke(); }
+
+    // store screen position for interaction
+    meal._screen = {x,y,radius};
+  });
+}
+
+function iconLetter(type){ switch(type){ case 'breakfast': return 'B'; case 'snack': return 'S'; case 'lunch': return 'L'; case 'tea': return 'T'; case 'dinner': return 'D'; default: return '?' } }
+
+function roundLine(ctx,x1,y1,x2,y2,r){ ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); }
+
+// --------- Interaction ----------
+canvas.addEventListener('mousemove', e=>{
+  const p = getMousePos(e);
+  let found = null;
+  meals.forEach(m=>{ const s = m._screen; if(s && dist(p.x,p.y,s.x,s.y) <= s.radius+6) found = m.id; });
+  hoverId = found; draw();
+});
+
+canvas.addEventListener('mousedown', e=>{
+  const p = getMousePos(e);
+  const now = Date.now();
+  let clicked = null;
+  meals.forEach(m=>{ const s=m._screen; if(s && dist(p.x,p.y,s.x,s.y) <= s.radius+6) clicked = m; });
+  if(clicked){
+    // detect double click for delete
+    if(selectedId === clicked.id && now - lastTap < 400){ // double click -> delete
+      meals = meals.filter(x=>x.id!==clicked.id); sortAndSave(); selectedId = null; draw(); return;
+    }
+    lastTap = now;
+    selectedId = clicked.id;
+    // start drag
+    dragging = { id: clicked.id, offsetX: p.x - clicked._screen.x };
+    // populate side panel for editing
+    mealTimeInput.value = clicked.time; mealNameInput.value = clicked.name; mealTypeSelect.value = clicked.type;
+    draw();
+  } else {
+    // clicked empty area -> clear selection
+    selectedId = null; draw();
+  }
+});
+
+window.addEventListener('mouseup', e=>{
+  if(dragging){
+    // snap to time based on x
+    const p = getMousePos(e);
+    const rel = (p.x - timelineX)/timelineW; const minutes = Math.round(rel*24*60);
+    const id = dragging.id; const meal = meals.find(m=>m.id===id);
+    if(meal){ meal.time = minutesToTime(Math.max(0, Math.min(24*60-1, minutes))); }
+    dragging = null; sortAndSave(); draw();
+  }
+});
+
+canvas.addEventListener('mousemove', e=>{
+  if(dragging){
+    const p = getMousePos(e);
+    // visual move: alter the _screen.x temporarily
+    const meal = meals.find(m=>m.id===dragging.id);
+    if(meal){ meal._screen.x = p.x - dragging.offsetX; draw(); }
+  }
+});
+
+canvas.addEventListener('dblclick', e=>{
+  const p = getMousePos(e);
+  let clicked = null;
+  meals.forEach(m=>{ const s=m._screen; if(s && dist(p.x,p.y,s.x,s.y) <= s.radius+6) clicked = m; });
+  if(clicked){ meals = meals.filter(x=>x.id!==clicked.id); sortAndSave(); draw(); }
+});
+
+canvas.addEventListener('click', e=>{
+  const p = getMousePos(e);
+  let clicked = null;
+  meals.forEach(m=>{ const s=m._screen; if(s && dist(p.x,p.y,s.x,s.y) <= s.radius+6) clicked = m; });
+  if(clicked){ // toggle done / open edit
+    // short press toggles done
+    clicked.done = !clicked.done; save(); draw(); renderMealList();
+  }
+});
+
+function getMousePos(evt){ const rect = canvas.getBoundingClientRect(); return { x: (evt.clientX-rect.left)*(canvas.width/rect.width), y: (evt.clientY-rect.top)*(canvas.height/rect.height) }; }
+function dist(x1,y1,x2,y2){ return Math.hypot(x1-x2,y1-y2); }
+
+// --------- Side panel actions ----------
+addBtn.addEventListener('click', ()=>{
+  const name = mealNameInput.value.trim() || 'Untitled';
+  const time = mealTimeInput.value || '12:00';
+  const type = mealTypeSelect.value;
+  if(selectedId){ // update
+    const m = meals.find(x=>x.id===selectedId);
+    if(m){ m.name = name; m.time = time; m.type = type; }
+    selectedId = null;
+  } else {
+    meals.push({ id: uid(), time, name, type, done:false });
+  }
+  sortAndSave(); draw();
+});
+resetBtn.addEventListener('click', ()=>{ if(confirm('Reset to default meals?')){ defaultMeals(); sortAndSave(); draw(); } });
+
+function renderMealList(){ mealListEl.innerHTML=''; meals.forEach(m=>{
+  const div = document.createElement('div'); div.className='meal-item';
+  div.innerHTML = `<div><strong>${m.name}</strong><div class='small'>${m.time} • ${m.type}</div></div><div style='text-align:right'><button data-id='${m.id}' class='edit'>Edit</button><div style='height:6px'></div><button data-id='${m.id}' class='del'>Del</button></div>`;
+  mealListEl.appendChild(div);
+});
+  // attach handlers
+  mealListEl.querySelectorAll('button.edit').forEach(b=>b.addEventListener('click', e=>{ const id=b.getAttribute('data-id'); const m = meals.find(x=>x.id===id); if(m){ selectedId = id; mealNameInput.value=m.name; mealTimeInput.value=m.time; mealTypeSelect.value=m.type; } }));
+  mealListEl.querySelectorAll('button.del').forEach(b=>b.addEventListener('click', e=>{ const id=b.getAttribute('data-id'); if(confirm('Delete this meal?')){ meals = meals.filter(x=>x.id!==id); sortAndSave(); draw(); } }));
+}
+
+// initial load
+load(); draw();
+
+// redraw loop for subtle animations
+setInterval(()=>{ draw(); }, 600);
+
+</script>
+</body>
+</html>
